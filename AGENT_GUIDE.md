@@ -1,6 +1,58 @@
 # Agent Delegation Guide (`gemini-workspace-mcp`)
 
-This guide is written for **orchestrator AI agents** (Claude Code, Codex, Antigravity, Cursor, or custom MCP hosts) that delegate tasks to the native **Gemini Mac App** via `gemini-workspace-mcp`.
+This guide is written for **orchestrator AI agents** (Claude Code, Codex, Antigravity, Cursor, or custom MCP hosts) that help users **set up** `gemini-workspace-mcp` and **delegate tasks** to the native **Gemini Mac App**.
+
+---
+
+## 0. Agent-Assisted Setup & User Handoff
+
+If the user asks you to install, configure, or troubleshoot `gemini-workspace-mcp`, split the work cleanly: **automate all CLI/file steps yourself**, then **give the user exact UI instructions** for macOS Accessibility and Gemini Mac App.
+
+### A. Preflight Checks (Run Automatically)
+1. Confirm macOS (`uname -s == Darwin`), `/Applications/Gemini.app` exists, `uv` and `swiftc` are installed, and Python `3.11–3.14` is available.
+2. Ask the user only for what you cannot infer: which workspace parent directories should be placed in `allowed_roots` (e.g. `~/workspace` or `~/projects`) and whether `read_write` or `read_only` is desired.
+
+### B. Automated Installation Steps (Run Automatically)
+1. Build the wheel (`uv sync --locked && uv build --wheel --out-dir dist .`).
+2. Create `0700` directories outside any target project:
+   - `BASE="$HOME/.local/share/gemini-workspace-mcp"` (`control`, `run`, `runtime`)
+   - `HOST_PRIVATE="$HOME/.local/state/gemini-workspace-mcp-host"` (`bin`, `run`, `logs`)
+3. Create the isolated venv and install the wheel with dependencies:
+   - `uv venv "$BASE/runtime/env" --python 3.13`
+   - `uv pip install --python "$BASE/runtime/env/bin/python" dist/gemini_workspace_mcp-*.whl`
+4. Compile `tools/gemini-app/GeminiTask.swift` to `"$HOST_PRIVATE/bin/gemini-task"` (`0700`) and capture `shasum -a 256 "$HOST_PRIVATE/bin/gemini-task"`.
+5. Write `0600` `"$HOST_PRIVATE/policy.json"` (expanding `$HOME` to real absolute paths, setting `helper_sha256`, `allowed_roots`, `model`, `allowed_models`, `default_model`) and `0600` `"$BASE/control/daemon.json"`.
+6. Generate and bootstrap the `launchd` service:
+   - Run `daemon launchagent ...`, install to `~/Library/LaunchAgents/local.gemini-workspace-mcp.plist` (`0600`), run `launchctl bootstrap "gui/$(id -u)" ...`, and verify `daemon status` returns `"status": "ready"`.
+7. Add or output the Host `mcpServers` JSON entry (recommended server key: `"gemini_delegation"`).
+
+### C. User UI Handoff (Prompt the User with Exact Values)
+macOS TCC and Gemini Mac App settings cannot be safely modified from an unprivileged CLI. Present the user with this exact checklist (substituting `<ABS_HOME>` with their real home path):
+
+```text
+Please complete these 3 UI steps in macOS / Gemini Mac App:
+
+1. macOS Accessibility Permission:
+   - Open System Settings → Privacy & Security → Accessibility
+   - Enable the host app / terminal or compiled binary:
+     <ABS_HOME>/.local/state/gemini-workspace-mcp-host/bin/gemini-task
+
+2. Gemini Mac App — Connected Folders:
+   - Open Gemini Settings → Task → Connected Folders
+   - Add ONLY: <ABS_HOME>/.local/share/gemini-workspace-mcp
+   - Do NOT add: <ABS_HOME>/.local/state/gemini-workspace-mcp-host
+
+3. Gemini Mac App — Custom Local MCP:
+   - Open Gemini Settings → Connected Apps → Custom → Local MCP
+   - Name (MUST be exact): gemini-workspace
+   - Command:
+     <ABS_HOME>/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp --state-dir <ABS_HOME>/.local/share/gemini-workspace-mcp/control serve
+   - Allow full file access: OFF
+```
+
+### D. Post-Setup Verification (Run After User Confirms)
+1. Verify `daemon status` returns `"status": "ready"` and `gemini-task status` returns `"ok": true`.
+2. Run 1 short `read_only` smoke task (`host_task_create` → `host_task_submit(..., async_dispatch=True)` → `host_task_wait` → `host_task_accept(..., revoke=True)`) and confirm `slot_held == false`, `revoked == true`, and `mcp_metrics.total_calls >= 2`.
 
 ---
 
