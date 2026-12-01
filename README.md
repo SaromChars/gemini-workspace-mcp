@@ -146,18 +146,36 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 
 ### 4. Connect MCP Clients
 
-- **Host Client** (orchestrator):
-  ```sh
-  $HOME/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp \
-    --state-dir $HOME/.local/share/gemini-workspace-mcp/control \
-    serve-host --policy $HOME/.local/state/gemini-workspace-mcp-host/policy.json
+- **Worker Client (Gemini Mac App Local MCP)** — In Gemini Mac App **Settings → Connected Apps → Custom → Local MCP**, create a server with these exact settings (expand `$HOME` to your absolute home directory path):
+  - **Name (MUST be fixed):** `gemini-workspace` *(required by default prompt instructions and `native_server_name` in `policy.json`)*
+  - **Command:**
+    ```sh
+    /Users/<you>/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp --state-dir /Users/<you>/.local/share/gemini-workspace-mcp/control serve
+    ```
+  - **Allow full file access:** `OFF` (recommended)
+
+- **Host Client (`mcpServers` JSON)** — Add this to your orchestrator MCP client (Claude Code, Codex, Antigravity, Cursor, etc.; replace `/Users/<you>` with your absolute home path; the Host key `"gemini_delegation"` can be customized):
+  ```json
+  {
+    "mcpServers": {
+      "gemini_delegation": {
+        "command": "/Users/<you>/.local/share/gemini-workspace-mcp/runtime/env/bin/python",
+        "args": [
+          "-I",
+          "-m",
+          "gemini_workspace_mcp",
+          "--state-dir",
+          "/Users/<you>/.local/share/gemini-workspace-mcp/control",
+          "serve-host",
+          "--policy",
+          "/Users/<you>/.local/state/gemini-workspace-mcp-host/policy.json"
+        ]
+      }
+    }
+  }
   ```
-- **Worker Client** (Gemini Mac App Local MCP):
-  ```sh
-  $HOME/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp \
-    --state-dir $HOME/.local/share/gemini-workspace-mcp/control \
-    serve
-  ```
+
+  > **For AI Agents:** See [AGENT_GUIDE.md](AGENT_GUIDE.md) for the exact 5-step delegation lifecycle, parallel fan-out pattern, `contract` template, and error-recovery playbook.
 
 ### 5. Required Permissions (macOS & Gemini App)
 
@@ -226,6 +244,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q
 
 ### Documentation
 
+- [Agent Delegation Guide](AGENT_GUIDE.md)
 - [Changelog](CHANGELOG.md)
 - [Native Swift Helper Reference](tools/gemini-app/README.md)
 

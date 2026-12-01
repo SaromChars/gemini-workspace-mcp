@@ -146,18 +146,36 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 
 ### 4. 接入 MCP 客户端
 
-- **Host 客户端**（编排 / 协调端）：
-  ```sh
-  $HOME/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp \
-    --state-dir $HOME/.local/share/gemini-workspace-mcp/control \
-    serve-host --policy $HOME/.local/state/gemini-workspace-mcp-host/policy.json
+- **Worker 客户端（Gemini Mac App 本地 MCP）** — 在 Gemini Mac App **设置（⌘,）→ 个性化智能服务 → 关联的应用 → 自定义 → 本地 MCP** 中按以下参数创建（请将 `<you>` 替换为本机用户名绝对路径）：
+  - **Name（必须固定）：** `gemini-workspace` *（默认任务提示词及 `policy.json` 的 `native_server_name` 均默认匹配该名称，不可随意改名）*
+  - **命令（Command）：**
+    ```sh
+    /Users/<you>/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp --state-dir /Users/<you>/.local/share/gemini-workspace-mcp/control serve
+    ```
+  - **Allow full file access：** 保持 **关闭（OFF）**
+
+- **Host 客户端（`mcpServers` JSON 配置）** — 添加到你的编排端 MCP 客户端（Codex、Claude Code、Antigravity、Cursor 等；将 `<you>` 替换为本机用户名；Host 侧键名 `gemini_delegation` 可按需自定义）：
+  ```json
+  {
+    "mcpServers": {
+      "gemini_delegation": {
+        "command": "/Users/<you>/.local/share/gemini-workspace-mcp/runtime/env/bin/python",
+        "args": [
+          "-I",
+          "-m",
+          "gemini_workspace_mcp",
+          "--state-dir",
+          "/Users/<you>/.local/share/gemini-workspace-mcp/control",
+          "serve-host",
+          "--policy",
+          "/Users/<you>/.local/state/gemini-workspace-mcp-host/policy.json"
+        ]
+      }
+    }
+  }
   ```
-- **Worker 客户端**（Gemini Mac App 本地 MCP）：
-  ```sh
-  $HOME/.local/share/gemini-workspace-mcp/runtime/env/bin/python -I -m gemini_workspace_mcp \
-    --state-dir $HOME/.local/share/gemini-workspace-mcp/control \
-    serve
-  ```
+
+  > **给编排 Agent 的操作指南：** 请阅读 [AGENT_GUIDE.md](AGENT_GUIDE.md)，内含标准 5 步委派闭环、并发派发模式、`contract` 提示词模板与故障恢复手册。
 
 ### 5. 必需权限配置（macOS 与 Gemini App）
 
@@ -226,6 +244,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q
 
 ### 详细文档
 
+- [Agent 委派与调用指南（AGENT_GUIDE.md）](AGENT_GUIDE.md)
 - [更新日志（CHANGELOG）](CHANGELOG.md)
 - [Native Swift Helper 说明](tools/gemini-app/README.md)
 
