@@ -13,6 +13,12 @@
 
 `gemini-workspace-mcp` 正是为补齐这块工程底座而打造。它作为一套**任务级本地工作区 MCP 服务与常驻守护进程**，为原生 Gemini Mac App 补齐双通道隔离、逐任务短时凭据、零弹窗暂存写入、多会话并发调度与客观 MCP 调用观测，让开发者和外部编排 Agent 能够真正把**编码、方案规划与代码审查**任务放心地委派给它。
 
+> **最快上手方式 —— 直接把这个仓库链接发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor）即可：**
+> ```text
+> 请阅读 https://github.com/SaromChars/gemini-workspace-mcp（以及 AGENT_GUIDE.md），帮我自动安装并配置 gemini-workspace-mcp，需要我在 macOS 或 Gemini App 界面里点击的步骤请给出精确指引。
+> ```
+> Agent 会自动完成本地构建、守护进程部署和 JSON 配置，并提示你完成必须的界面授权步骤。详见 [AGENT_GUIDE.md](AGENT_GUIDE.md)。
+
 ---
 
 ## 核心特性

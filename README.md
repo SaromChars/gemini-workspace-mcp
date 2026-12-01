@@ -13,6 +13,12 @@ The native **Gemini Mac App** already packs strong Task Mode reasoning and execu
 
 `gemini-workspace-mcp` solves this by pairing Gemini Mac App with a **task-scoped local workspace MCP service and resident daemon**. With dual-socket isolation, short-lived per-task capabilities, zero-popup staged file writes, concurrent task queuing, and objective MCP call telemetry, developers and external orchestrator agents can reliably delegate real **coding, planning, and code review** work to Gemini.
 
+> **Fastest way to install & use — just send this link to your AI Agent (Claude Code / Codex / Antigravity / Cursor):**
+> ```text
+> Read https://github.com/SaromChars/gemini-workspace-mcp (and AGENT_GUIDE.md), install and configure gemini-workspace-mcp for me, then guide me through any macOS / Gemini App UI steps.
+> ```
+> Your agent will automate the CLI build, daemon setup, and JSON config, then give you exact copy-paste instructions for the UI steps. See [AGENT_GUIDE.md](AGENT_GUIDE.md).
+
 ---
 
 ## Key Features
