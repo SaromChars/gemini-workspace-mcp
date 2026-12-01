@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from .installation_identity import load_attestation
 
 from .capabilities import contains_secret
-from .host_policy import helper_digest
+from .host_policy import ALLOWED_MODELS, helper_digest
 from .policy import Fault
 
 
@@ -34,6 +34,13 @@ class NativeHelper:
             return helper_digest(self.policy.helper_path) == self.policy.helper_sha256
         except (OSError, Fault):
             return False
+
+    def _expected_model(self, model):
+        """Task-bound model; only an explicit None falls back to the policy default."""
+        expected = self.policy.default_model if model is None else model
+        if not isinstance(expected, str) or expected not in ALLOWED_MODELS:
+            raise ValueError()
+        return expected
 
     def _path(self, value, *, existing, max_bytes=131072):
         raw = Path(value)
@@ -78,6 +85,13 @@ class NativeHelper:
                     safe[key] = payload[key]
             if 'submitted' in payload and payload['submitted'] is None:
                 safe['submitted'] = None
+            raw_models = payload.get('available_models')
+            if isinstance(raw_models, list):
+                avail = []
+                for item in raw_models:
+                    if isinstance(item, str) and item in ALLOWED_MODELS and item not in avail:
+                        avail.append(item)
+                safe['available_models'] = avail
         else:
             code = None
         safe['code'] = NativeHelper._safe_approval_error(code, fallback)
@@ -136,6 +150,8 @@ class NativeHelper:
         safe = NativeHelper._failure_payload(helper_payload)
         if 'stage' in safe:
             evidence['helper_stage'] = safe['stage']
+        if 'available_models' in safe:
+            evidence['available_models'] = safe['available_models']
         return evidence
 
     def _ui_flags(self, *, restore=False):
@@ -149,7 +165,11 @@ class NativeHelper:
             flags.append('--restore-previous-app')
         return flags
 
-    async def prepare(self, prompt_file, receipt_file):
+    async def prepare(self, prompt_file, receipt_file, *, model=None):
+        try:
+            expected_model = self._expected_model(model)
+        except ValueError:
+            return self._prepare_result('prepare_preflight', no_effect=True, error_code='invalid_model')
         try:
             prompt, data = self._path(prompt_file, existing=True)
             receipt, _ = self._path(receipt_file, existing=False)
@@ -174,7 +194,7 @@ class NativeHelper:
         if (not isinstance(fresh, dict) or fresh.get('ok') is not True
                 or fresh.get('state') != 'new_draft_observed' or fresh.get('mode') != 'Task'):
             return self._prepare_result('prepare_new', error_code='fresh_task_unverified')
-        result, error = await self._invoke('prepare', '--prompt-file', str(prompt), '--model', self.policy.model,
+        result, error = await self._invoke('prepare', '--prompt-file', str(prompt), '--model', expected_model,
                                            '--receipt', str(receipt), '--timeout', str(self.policy.helper_timeout_seconds))
         if error:
             return self._prepare_result('prepare', helper_payload=result,
@@ -185,14 +205,14 @@ class NativeHelper:
             rid = result.get('receipt_id') if isinstance(result, dict) else None
             if (not isinstance(result, dict) or result.get('ok') is not True or result.get('state') != 'prepared'
                     or result.get('submitted') is not False or result.get('mode') != 'Task'
-                    or result.get('model') != self.policy.model
+                    or result.get('model') != expected_model
                     or result.get('conversation_context') != 'fresh_task_no_chips_observed'
                     or record.get('conversation_context') != 'fresh_task_no_chips_observed'
                     or not isinstance(rid, str)
                     or not re.fullmatch('[A-Za-z0-9-]{1,64}', rid)
                     or record.get('receipt_id') != rid or record.get('ok') is not True
                     or record.get('state') != 'prepared' or record.get('submitted') is not False
-                    or record.get('mode') != 'Task' or record.get('model') != self.policy.model
+                    or record.get('mode') != 'Task' or record.get('model') != expected_model
                     or record.get('prompt_sha256') != hashlib.sha256(data).hexdigest()
                     or result.get('prompt_sha256') != record.get('prompt_sha256')
                     or record.get('prompt_length') != len(data) or result.get('prompt_length') != len(data)):
@@ -253,15 +273,16 @@ class NativeHelper:
                 'pid': result['pid'], 'version': result['version'],
                 'observation_basis': result['observation_basis'], 'error_code': None}
 
-    async def send(self, prompt_file, receipt_file):
+    async def send(self, prompt_file, receipt_file, *, model=None):
         try:
+            expected_model = self._expected_model(model)
             prompt, data = self._path(prompt_file, existing=True)
             receipt, receipt_data = self._path(receipt_file, existing=True)
             record = json.loads(receipt_data)
             rid, prompt_hash = record['receipt_id'], record['prompt_sha256']
             if (record.get('state') != 'prepared' or record.get('ok') is not True
                     or record.get('submitted') is not False or record.get('mode') != 'Task'
-                    or record.get('model') != self.policy.model
+                    or record.get('model') != expected_model
                     or record.get('conversation_context') != 'fresh_task_no_chips_observed'
                     or not isinstance(rid, str) or not re.fullmatch('[A-Za-z0-9-]{1,64}', rid)
                     or prompt_hash != hashlib.sha256(data).hexdigest() or record.get('prompt_length') != len(data)
@@ -284,8 +305,9 @@ class NativeHelper:
             return _result(submitted=None, receipt_id=rid, error_code='submission_unverified')
         return _result(submitted=True, running_verified=True, receipt_id=rid)
 
-    async def status(self, receipt_file, prompt_file=None):
+    async def status(self, receipt_file, prompt_file=None, *, model=None):
         try:
+            expected_model = self._expected_model(model)
             receipt, data = self._path(receipt_file, existing=True)
             prompt, prompt_data = self._path(prompt_file, existing=True)
             record = json.loads(data)
@@ -293,7 +315,8 @@ class NativeHelper:
             if hashlib.sha256(prompt_data).hexdigest() != prompt_hash or record.get('prompt_length') != len(prompt_data):
                 raise ValueError()
             if (not isinstance(rid, str) or not re.fullmatch('[A-Za-z0-9-]{1,64}', rid)
-                    or not isinstance(prompt_hash, str) or not re.fullmatch('[0-9a-f]{64}', prompt_hash)):
+                    or not isinstance(prompt_hash, str) or not re.fullmatch('[0-9a-f]{64}', prompt_hash)
+                    or record.get('model') != expected_model):
                 raise ValueError()
         except (OSError, TypeError, ValueError, KeyError, UnicodeDecodeError):
             return _result(submitted=None, error_code='invalid_receipt')
@@ -345,7 +368,8 @@ class NativeHelper:
             return code
         return fallback
 
-    def _approval_context(self, receipt_file, prompt_file):
+    def _approval_context(self, receipt_file, prompt_file, *, model=None):
+        expected_model = self._expected_model(model)
         receipt, receipt_bytes = self._path(receipt_file, existing=True)
         prompt, prompt_bytes = self._path(prompt_file, existing=True)
         record = self._strict_json(receipt_bytes)
@@ -354,7 +378,7 @@ class NativeHelper:
                 or not self._hash(prompt_hash) or not prompt_bytes
                 or record.get('ok') is not True or record.get('state') != 'prepared'
                 or record.get('submitted') is not False or record.get('mode') != 'Task'
-                or record.get('model') != self.policy.model
+                or record.get('model') != expected_model
                 or record.get('conversation_context') != 'fresh_task_no_chips_observed'
                 or type(record.get('pid')) is not int or record['pid'] <= 0
                 or record.get('prompt_length') != len(prompt_bytes)
@@ -385,11 +409,11 @@ class NativeHelper:
         return ('--attestation-file', str(self.policy.native_approval_attestation),
                 '--attestation-sha256', identity['_sha256'])
 
-    async def inspect_approval(self, receipt_file, prompt_file, output_file):
+    async def inspect_approval(self, receipt_file, prompt_file, output_file, *, model=None):
         """Read one task-bound card into a private file; return only safe metadata."""
         blocked = {'state': 'blocked', 'identity_verified': False}
         try:
-            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file)
+            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file, model=model)
             output, _ = self._path(output_file, existing=False)
             identity = self._installation_identity(receipt_file, required=False)
         except (OSError, TypeError, ValueError, KeyError, UnicodeError, Fault):
@@ -439,11 +463,11 @@ class NativeHelper:
                 'prompt_sha256': prompt_hash, 'card_sha256': result['card_sha256'],
                 'snapshot_sha256': result['snapshot_sha256'], 'attestation_sha256': identity['_sha256']}
 
-    async def approve(self, receipt_file, prompt_file, approval_file):
+    async def approve(self, receipt_file, prompt_file, approval_file, *, model=None):
         """Attempt one bound approval. Any failure after invocation remains unknown."""
         blocked = {'state': 'blocked', 'action_attempted': False}
         try:
-            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file)
+            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file, model=model)
             identity = self._installation_identity(receipt_file)
             approval, approval_bytes = self._path(approval_file, existing=True)
             record = self._strict_json(approval_bytes)
@@ -484,13 +508,13 @@ class NativeHelper:
             return {**unknown, 'error_code': 'approval_result_unverified'}
         return {'state': 'approval_pressed', 'action_attempted': True, **binding}
 
-    async def stop(self, receipt_file, prompt_file=None):
+    async def stop(self, receipt_file, prompt_file=None, *, model=None):
         if not self._check_helper():
             return _result(submitted=None, error_code='helper_integrity_failed')
         if prompt_file is None:
             return _result(submitted=None, error_code='stop_identity_unavailable')
         try:
-            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file)
+            receipt, prompt, rid, prompt_hash = self._approval_context(receipt_file, prompt_file, model=model)
         except Exception:
             return _result(submitted=None, error_code='invalid_receipt')
         result, error = await self._invoke('stop', '--receipt', str(receipt), '--prompt-file', str(prompt),

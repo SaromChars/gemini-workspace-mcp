@@ -34,7 +34,7 @@ def setup(tmp_path):
     shutil.copyfile('/bin/ls', exe)
     exe.chmod(0o700)
     policy = SimpleNamespace(helper_path=exe, helper_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
-                             helper_timeout_seconds=2, private_dir=private, model='Neon')
+                             helper_timeout_seconds=2, private_dir=private, default_model='Neon')
     store = Store(tmp_path / 'control')
     identity = install_test_identity(store, private)
     bind_test_identity(policy, store, identity)
@@ -340,4 +340,35 @@ async def test_receipt_pid_must_match_attestation_before_helper(setup):
     setup.adapter._invoke = AsyncMock()
     assert (await setup.adapter.inspect_approval(setup.receipt, setup.prompt, setup.output))['state'] == 'blocked'
     assert (await setup.adapter.approve(setup.receipt, setup.prompt, setup.approval_file))['state'] == 'blocked'
+    setup.adapter._invoke.assert_not_awaited()
+
+
+async def test_task_model_bound_across_inspect_approve_and_stop(setup):
+    setup.record['model'] = 'Hydrogen'
+    dump(setup.receipt, setup.record)
+    async def invoke(*args):
+        if args[0] == 'inspect-approval':
+            dump(setup.output, setup.snapshot)
+            return pending_stdout(setup), None
+        if args[0] == 'approve':
+            return approved_stdout(setup), None
+        if args[0] == 'stop':
+            return {'ok': True, 'state': 'task_stopped_verified', 'task_stopped_verified': True,
+                    'identity_verified': True, 'receipt_id': setup.record['receipt_id'],
+                    'prompt_sha256': setup.record['prompt_sha256']}, None
+        raise AssertionError(args)
+    setup.adapter._invoke = AsyncMock(side_effect=invoke)
+    dump(setup.approval_file, setup.authorization)
+    assert (await setup.adapter.inspect_approval(setup.receipt, setup.prompt, setup.output,
+                                                model='Hydrogen'))['state'] == 'pending'
+    assert (await setup.adapter.approve(setup.receipt, setup.prompt, setup.approval_file,
+                                        model='Hydrogen'))['state'] == 'approval_pressed'
+    assert (await setup.adapter.stop(setup.receipt, setup.prompt, model='Hydrogen'))['stop_verified'] is True
+    setup.adapter._invoke.reset_mock()
+    # A receipt bound to another task model never reaches the native helper.
+    assert (await setup.adapter.inspect_approval(setup.receipt, setup.prompt, setup.output,
+                                                 model='Neon'))['state'] == 'blocked'
+    assert (await setup.adapter.approve(setup.receipt, setup.prompt, setup.approval_file,
+                                        model='Neon'))['state'] == 'blocked'
+    assert (await setup.adapter.stop(setup.receipt, setup.prompt, model='Neon'))['stop_verified'] is False
     setup.adapter._invoke.assert_not_awaited()

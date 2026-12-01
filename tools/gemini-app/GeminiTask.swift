@@ -17,6 +17,7 @@ var isApprovalOperation = false
 var navigationAttempted = false
 var operationStage: String?
 var isUnsentInspection = false
+var observedAvailableModels: [String]? = nil
 func fail(_ code: String, _ detail: String) throws -> Never { throw Failure(code: code, detail: detail) }
 func check() throws { if ProcessInfo.processInfo.systemUptime >= deadline { try fail("timeout", "Operation exceeded its deadline") } }
 func digest(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
@@ -91,9 +92,14 @@ func setText(_ e: AXUIElement, _ text: String) throws {
     mutated = true
     guard AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success else { try fail("prompt_set_failed", "Composer write failed; UI state may have changed") }
 }
+let modelOrder = ["Hydrogen", "Neon", "Carbon"]
 let models = ["Hydrogen": "日常帮助、4 Hydrogen", "Neon": "更深入的分析、4 Neon", "Carbon": "代码和复杂工作、4 Carbon"]
 func selectorModel(_ label: String) -> String? {
-    for name in models.keys where label == "\(name)，选择模型" { return name }
+    for name in modelOrder where label == "\(name)，选择模型" { return name }
+    return nil
+}
+func modelMenuName(_ label: String) -> String? {
+    for name in modelOrder where label.hasSuffix("、4 \(name)") || label == "4 \(name)" { return name }
     return nil
 }
 func readPrompt(_ path: String) throws -> String {
@@ -1315,17 +1321,34 @@ func run() throws -> [String: Any] {
     if current != wanted {
         _ = try nodes()
         let ambiguous = try press(selector)
-        var target: Node?
-        while target == nil {
+        let menuDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + 3.0)
+        var menuNodes: [Node] = []
+        while menuNodes.isEmpty {
             do {
-                ns = try nodes(); let matches = ns.filter { $0.role == "AXButton" && $0.label == models[wanted]! }
-                if matches.count > 1 { try fail("control_ambiguous", "Model menu has duplicate choices") }
-                target = matches.first
-                if target == nil { try delay() }
+                ns = try nodes()
+                menuNodes = ns.filter { $0.role == "AXButton" && modelMenuName($0.label) != nil }
+                if menuNodes.isEmpty {
+                    if ProcessInfo.processInfo.systemUptime >= menuDeadline { break }
+                    try delay()
+                }
             } catch { if ambiguous { try fail("action_ambiguous", "Model menu press result could not be verified; do not retry blindly") }; throw error }
         }
+        var seenAvailable = Set<String>()
+        var available: [String] = []
+        for name in modelOrder {
+            if menuNodes.contains(where: { modelMenuName($0.label) == name && $0.enabled }), seenAvailable.insert(name).inserted {
+                available.append(name)
+            }
+        }
+        observedAvailableModels = available
+        let matches = menuNodes.filter { modelMenuName($0.label) == wanted }
+        if matches.count > 1 { try fail("control_ambiguous", "Model menu has duplicate choices") }
+        guard let target = matches.first, target.enabled else {
+            _ = try? press(selector)
+            try fail("model_unavailable", "Requested model \(wanted) is unavailable in Gemini app")
+        }
         _ = try nodes()
-        let selectionAmbiguous = try press(target!)
+        let selectionAmbiguous = try press(target)
         while true {
             do { ns = try nodes(); selector = try only(ns,"Model selector unavailable") { $0.id == "tab_stop_model_selector" }; if selectorModel(selector.label) == wanted { break }; try delay() }
             catch { if selectionAmbiguous { try fail("action_ambiguous", "Model selection result could not be verified; do not retry blindly") }; throw error }
@@ -1355,6 +1378,7 @@ do {
     var result: [String:Any] = ["ok":false, "state":cancelUnknown ? "cancel_unknown" : approvalUnknown ? "approval_unknown" : submissionUnknown ? "submission_unknown" : navigationAttempted ? "navigation_unknown" : "blocked", "error":["code":f.code,"detail":f.detail], "ui_mutation_possible":mutated, "submitted":submissionUnknown ? NSNull() : false as Any, "elapsed_ms":Int((ProcessInfo.processInfo.systemUptime-start)*1000)]
     if isApprovalOperation { result.removeValue(forKey:"submitted") }
     if let stage = operationStage { result["stage"] = stage }
+    if let avail = observedAvailableModels { result["available_models"] = avail }
     if receiptFD >= 0 { if mutated { try? writeReceipt(result) } else { Darwin.close(receiptFD); receiptFD = -1; _ = unlink(receiptPath) } }
     emit(result); exit(2)
 }

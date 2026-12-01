@@ -118,8 +118,8 @@ def test_host_task_run_applies_staged_files_before_auto_accept_revoke(tmp_path):
         h = UnsentHarness(tmp_path)
         h.helper.prepare_result = None
 
-        async def submit_stage_and_report(receipt_file, prompt_file):
-            res = await super(type(h.helper), h.helper).send(receipt_file, prompt_file)
+        async def submit_stage_and_report(receipt_file, prompt_file, *, model):
+            res = await super(type(h.helper), h.helper).send(receipt_file, prompt_file, model=model)
             with h.store.connect() as db:
                 tid = db.execute('SELECT task_id FROM host_jobs ORDER BY sequence DESC LIMIT 1').fetchone()['task_id']
             body = '{"sum":88}'

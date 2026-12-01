@@ -90,7 +90,7 @@ async def test_native_helper_passes_ui_flags(tmp_path):
         helper_path='/bin/echo',
         helper_sha256='0' * 64,
         helper_timeout_seconds=10,
-        model='Neon',
+        default_model='Neon',
         max_concurrent_tasks=3,
         idle_guard_seconds=5.0,
         auto_activate_app=True,

@@ -65,10 +65,11 @@ def create_host_server(controller):
 
     @server.tool(annotations=ADMIN)
     def host_task_create(request_key: str, contract: str, roots: dict[str, str], mode: str,
-                         ttl_seconds: int, origin_id: str, native_write_rules: list[NativeWriteRule] = []) -> CallToolResult:
+                         ttl_seconds: int, origin_id: str, native_write_rules: list[NativeWriteRule] = [],
+                         model: str | None = None, effort: str | None = None) -> CallToolResult:
         """Idempotently create a queued task within policy. No capability or private prompt is returned."""
         return invoke(controller.create, request_key, contract, roots, mode, ttl_seconds, origin_id,
-                      [rule.model_dump() for rule in native_write_rules])
+                      [rule.model_dump() for rule in native_write_rules], model=model, effort=effort)
 
     @server.tool(annotations=NATIVE)
     async def host_task_submit(task_id: str, request_key: str, async_dispatch: bool = False) -> CallToolResult:
@@ -124,11 +125,13 @@ def create_host_server(controller):
     @server.tool(annotations=ADVANCE)
     async def host_task_run(request_key: str, contract: str, roots: dict[str, str], mode: str,
                             ttl_seconds: int, origin_id: str, native_write_rules: list[NativeWriteRule] = [],
-                            wait_seconds: float = 30, auto_accept: bool = False) -> CallToolResult:
+                            wait_seconds: float = 30, auto_accept: bool = False,
+                            model: str | None = None, effort: str | None = None) -> CallToolResult:
         """Composite entry: idempotently create, submit, wait/advance (up to 30s), and optionally accept+revoke on completion."""
         return await async_invoke(
             controller.run_task, request_key, contract, roots, mode, ttl_seconds, origin_id,
             [rule.model_dump() for rule in native_write_rules], wait_seconds=wait_seconds, auto_accept=auto_accept,
+            model=model, effort=effort,
         )
 
     return server

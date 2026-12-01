@@ -24,7 +24,7 @@ def setup(tmp_path):
     shutil.copyfile('/bin/ls', exe)
     exe.chmod(0o700)
     policy = SimpleNamespace(helper_path=exe, helper_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
-                             helper_timeout_seconds=2, private_dir=private, model='Neon')
+                             helper_timeout_seconds=2, private_dir=private, default_model='Neon')
     prompt = private / 'prompt.txt'
     prompt.write_text('Task ' + TASK_ID + '\nPrivate authorization ' + SECRET + '\n' + PRIVATE_BODY)
     prompt.chmod(0o600)

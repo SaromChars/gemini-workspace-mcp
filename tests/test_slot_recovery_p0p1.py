@@ -148,7 +148,7 @@ def test_reconcile_wait_seconds_polls_until_stopped_and_validates_bounds(tmp_pat
         # First status observation returns observation_unverified, second returns stopped
         calls = {'n': 0}
 
-        async def flaky_status(receipt_file, prompt_file=None):
+        async def flaky_status(receipt_file, prompt_file=None, *, model):
             calls['n'] += 1
             if calls['n'] == 1:
                 return {'state': 'unknown', 'stop_verified': False, 'running_verified': False,
@@ -175,7 +175,7 @@ def test_reconcile_wait_seconds_exits_early_on_hard_error(tmp_path):
 
         calls = {'n': 0}
 
-        async def hard_error_status(receipt, prompt_file):
+        async def hard_error_status(receipt, prompt_file=None, *, model):
             calls['n'] += 1
             return {'state': 'unknown', 'stop_verified': False, 'running_verified': False,
                     'error_code': 'accessibility_permission_required'}

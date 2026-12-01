@@ -106,7 +106,7 @@ async def test_dispatcher_requeues_on_user_active_without_failing(tmp_path):
             super().__init__()
             self.attempts = 0
 
-        async def prepare(self, prompt_file, receipt_file):
+        async def prepare(self, prompt_file, receipt_file, *, model):
             self.attempts += 1
             if self.attempts == 1:
                 return {
@@ -115,7 +115,7 @@ async def test_dispatcher_requeues_on_user_active_without_failing(tmp_path):
                     'ui_mutation_possible': False, 'unsent_verified': True,
                     'send_attempted': False, 'submitted': False, 'error_code': 'user_active',
                 }
-            return await super().prepare(prompt_file, receipt_file)
+            return await super().prepare(prompt_file, receipt_file, model=model)
 
     helper = BusyOnceHelper()
     controller = HostController(store, policy, helper)
@@ -130,6 +130,7 @@ async def test_dispatcher_requeues_on_user_active_without_failing(tmp_path):
     assert st1['state'] == 'queued'
     assert st1['dispatch_queued'] is True
     assert st1['slot_held'] is False
+    assert st1['model'] == 'Neon' and st1['effort'] is None
 
     outcome2 = await controller._dispatch_next_queued()
     assert outcome2 == 'dispatched'

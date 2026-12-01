@@ -10,7 +10,7 @@ from .test_unsent_recovery import Harness
 async def test_no_effect_keeps_slot_on_contradiction(tmp_path, conflict):
     h = Harness(tmp_path)
     task_id = h.create()
-    async def contradicted(*args):
+    async def contradicted(*args, **kwargs):
         if conflict == 'event':
             h.store.report(task_id, task_id, 'unexpected', 'blocked', '2026-12-01T00:00:00+00:00', 'unexpected evidence')
         elif conflict == 'admission':

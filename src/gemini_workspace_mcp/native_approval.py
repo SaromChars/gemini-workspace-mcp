@@ -193,11 +193,11 @@ class NativeApprovalMixin:
             raise Fault('approval_target_denied', 'native write operation does not match the rule')
         return snapshot['card_sha256'], snapshot_hash, hashlib.sha256(canonical(rule).encode()).hexdigest()
 
-    async def _approval_call(self, method, *args, deadline):
+    async def _approval_call(self, method, *args, deadline, model, **kwargs):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise asyncio.TimeoutError()
-        value = await asyncio.wait_for(getattr(self.helper, method)(*args), remaining)
+        value = await asyncio.wait_for(getattr(self.helper, method)(*args, model=model, **kwargs), remaining)
         if not isinstance(value, dict):
             raise Fault('approval_helper_invalid', 'native approval helper returned invalid metadata')
         keys = {'state', 'identity_verified', 'receipt_id', 'prompt_sha256', 'card_sha256',
@@ -243,7 +243,8 @@ class NativeApprovalMixin:
                 status, reason = 'blocked', 'approval_unverified'
                 try:
                     identity = self._approval_identity(paths, required=False, deadline=deadline)
-                    evidence = await self._approval_call('inspect_approval', paths['native_receipt'], paths['prompt'], output_file, deadline=deadline)
+                    evidence = await self._approval_call('inspect_approval', paths['native_receipt'], paths['prompt'],
+                                                         output_file, deadline=deadline, model=config.get('model', 'Neon'))
                     with self.store.connect() as db:
                         row, config = self._approval_active(db, task_id, owned=True)
                     if evidence.get('state') == 'blocked':
@@ -307,7 +308,8 @@ class NativeApprovalMixin:
                             raise Fault('approval_attestation_mismatch', 'installation attestation changed before action')
                         if time.time() >= expires:
                             raise Fault('approval_expired', 'native approval lease expired before action')
-                        approved = await self._approval_call('approve', paths['native_receipt'], paths['prompt'], authorization, deadline=deadline)
+                        approved = await self._approval_call('approve', paths['native_receipt'], paths['prompt'],
+                                                             authorization, deadline=deadline, model=config.get('model', 'Neon'))
                         if (approved.get('state') == 'approval_pressed' and approved.get('action_attempted') is True
                                 and all(approved.get(key) == record[key] for key in ('receipt_id', 'prompt_sha256', 'card_sha256', 'approval_id', 'attestation_sha256'))):
                             status, reason = 'approved', None

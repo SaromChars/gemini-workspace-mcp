@@ -77,7 +77,7 @@ async def test_cancel_after_lease_commit_removes_file_before_helper_press(tmp_pa
     committed = threading.Event()
     release = threading.Event()
     paths = []
-    async def paused_approve(receipt_file, prompt_file, approval_file):
+    async def paused_approve(receipt_file, prompt_file, approval_file, *, model):
         paths.append(Path(approval_file))
         assert paths[0].exists()
         committed.set()

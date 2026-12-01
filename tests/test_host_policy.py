@@ -118,3 +118,49 @@ def test_native_approval_policy_defaults_and_strict_types(setup_policy):
         candidate = {**data, key: value}
         file.write_text(json.dumps(candidate))
         with pytest.raises(Fault): HostPolicy.load(file, store)
+
+
+def test_legacy_single_model_policy_exposes_defaults(setup_policy):
+    store, data, file, _, _ = setup_policy
+    for name in ('Hydrogen', 'Neon', 'Carbon'):
+        file.write_text(json.dumps({**data, 'model': name}))
+        policy = HostPolicy.load(file, store)
+        assert policy.allowed_models == (name,) and policy.default_model == name and policy.model == name
+
+
+def test_explicit_allowed_models_and_default_model(setup_policy):
+    store, data, file, _, _ = setup_policy
+    file.write_text(json.dumps({**data, 'model': 'Neon', 'allowed_models': ['Hydrogen', 'Neon'],
+                                'default_model': 'Hydrogen'}))
+    policy = HostPolicy.load(file, store)
+    assert policy.allowed_models == ('Hydrogen', 'Neon')
+    assert policy.default_model == 'Hydrogen' and policy.model == 'Hydrogen'
+
+
+def test_allowed_models_without_default_falls_back_to_legacy_model(setup_policy):
+    store, data, file, _, _ = setup_policy
+    file.write_text(json.dumps({**data, 'model': 'Carbon', 'allowed_models': ['Carbon', 'Neon']}))
+    policy = HostPolicy.load(file, store)
+    assert policy.allowed_models == ('Carbon', 'Neon') and policy.default_model == 'Carbon'
+
+
+@pytest.mark.parametrize('changes', [
+    {'model': 'Gemini'},
+    {'model': 5},
+    {'model': ['Neon']},
+    {'allowed_models': []},
+    {'allowed_models': ['Neon', 'Neon']},
+    {'allowed_models': ['Neon', 'Gemini']},
+    {'allowed_models': ['Neon', 5]},
+    {'allowed_models': 'Neon'},
+    {'allowed_models': ['Hydrogen', 'Neon'], 'default_model': 'Carbon'},
+    {'allowed_models': ['Hydrogen', 'Neon'], 'default_model': 2},
+    {'allowed_models': ['Hydrogen', 'Carbon']},
+    {'default_model': 'Hydrogen'},
+])
+def test_invalid_model_policy_fails_closed(setup_policy, changes):
+    store, data, file, _, _ = setup_policy
+    file.write_text(json.dumps({**data, **changes}))
+    with pytest.raises(Fault) as caught:
+        HostPolicy.load(file, store)
+    assert caught.value.code == 'invalid_policy'

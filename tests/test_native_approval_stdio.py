@@ -28,13 +28,13 @@ class ProtocolApprovalFake(ApprovalFakeNative):
                       {'path': 'proof.json', 'content': '{"sum":17,"verified":true}\n'}]
         self.consume_on_approve = True
 
-    async def inspect_approval(self, receipt_file, prompt_file, output_file):
-        result = await super().inspect_approval(receipt_file, prompt_file, output_file)
+    async def inspect_approval(self, receipt_file, prompt_file, output_file, *, model):
+        result = await super().inspect_approval(receipt_file, prompt_file, output_file, model=model)
         Path(receipt_file).with_suffix('.inspections').write_text(str(self.inspect_calls))
         return result
 
-    async def approve(self, receipt_file, prompt_file, approval_file):
-        result = await super().approve(receipt_file, prompt_file, approval_file)
+    async def approve(self, receipt_file, prompt_file, approval_file, *, model):
+        result = await super().approve(receipt_file, prompt_file, approval_file, model=model)
         Path(receipt_file).with_suffix('.approvals').write_text(json.dumps({
             'attempts': self.approve_calls, 'pressed': self.pressed, 'authorization_path': str(approval_file)}))
         return result

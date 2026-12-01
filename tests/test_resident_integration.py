@@ -29,8 +29,8 @@ main()
 '''
 
 class InterruptedSendFake(ProtocolFakeNative):
-    async def send(self, prompt_file, receipt_file):
-        await super().send(prompt_file, receipt_file)
+    async def send(self, prompt_file, receipt_file, *, model):
+        await super().send(prompt_file, receipt_file, model=model)
         Path(receipt_file).with_suffix('.sending').write_text('entered')
         await asyncio.Event().wait()
 

@@ -108,7 +108,7 @@ async def test_ui_dispatch_lock_serializes_concurrent_submits_without_blocking_p
             self.max_concurrent_ui = 0
             self.timeline = []
 
-        async def prepare(self, prompt_file, receipt_file):
+        async def prepare(self, prompt_file, receipt_file, *, model):
             self.in_ui += 1
             self.max_concurrent_ui = max(self.max_concurrent_ui, self.in_ui)
             tid = Path(receipt_file).parent.name
@@ -116,9 +116,9 @@ async def test_ui_dispatch_lock_serializes_concurrent_submits_without_blocking_p
             await asyncio.sleep(0.02)
             self.timeline.append(('prepare_end', tid))
             self.in_ui -= 1
-            return await super().prepare(prompt_file, receipt_file)
+            return await super().prepare(prompt_file, receipt_file, model=model)
 
-        async def send(self, prompt_file, receipt_file):
+        async def send(self, prompt_file, receipt_file, *, model):
             self.in_ui += 1
             self.max_concurrent_ui = max(self.max_concurrent_ui, self.in_ui)
             tid = Path(receipt_file).parent.name
@@ -126,7 +126,7 @@ async def test_ui_dispatch_lock_serializes_concurrent_submits_without_blocking_p
             await asyncio.sleep(0.02)
             self.timeline.append(('send_end', tid))
             self.in_ui -= 1
-            return await super().send(prompt_file, receipt_file)
+            return await super().send(prompt_file, receipt_file, model=model)
 
     helper = SerializedHelper()
     host = _make_controller(tmp_path, max_concurrent_tasks=3, helper=helper)
@@ -276,7 +276,7 @@ def test_legacy_singleton_host_slot_migrates_cleanly(tmp_path):
 async def test_run_task_waits_for_mcp_events_even_when_native_approval_blocked(approval_harness):
     h = approval_harness
 
-    async def blocked_inspect_approval(receipt_file, prompt_file, output_file):
+    async def blocked_inspect_approval(receipt_file, prompt_file, output_file, *, model):
         return {'state': 'blocked', 'error_code': 'approval_attestation_guard_changed'}
 
     h.helper.inspect_approval = blocked_inspect_approval
@@ -289,8 +289,8 @@ async def test_run_task_waits_for_mcp_events_even_when_native_approval_blocked(a
 
     original_send = h.helper.send
 
-    async def send_and_schedule(prompt_file, receipt_file):
-        res = await original_send(prompt_file, receipt_file)
+    async def send_and_schedule(prompt_file, receipt_file, *, model):
+        res = await original_send(prompt_file, receipt_file, model=model)
         tid = Path(receipt_file).parent.name
         asyncio.create_task(stage_and_report_after_delay(tid))
         return res

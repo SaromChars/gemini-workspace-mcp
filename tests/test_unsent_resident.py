@@ -20,9 +20,9 @@ class ResidentUnsentFake(ProtocolFakeNative):
         path = self.private / 'test-behavior.json'
         return json.loads(path.read_text()) if path.exists() else {}
 
-    async def prepare(self, prompt_file, receipt_file):
+    async def prepare(self, prompt_file, receipt_file, *, model):
         if self.behavior().get('prepare') == 'running':
-            return {**await super().prepare(prompt_file, receipt_file), 'native_phase': 'prepared'}
+            return {**await super().prepare(prompt_file, receipt_file, model=model), 'native_phase': 'prepared'}
         return {'preparation_verified': False, 'submitted': False, 'preparation_no_effect': False,
                 'native_phase': 'prepare', 'ui_mutation_possible': True, 'unsent_verified': True,
                 'send_attempted': False, 'error_code': 'draft_identity_unknown'}
@@ -41,10 +41,10 @@ class ResidentUnsentFake(ProtocolFakeNative):
                 'observation_basis': 'fresh_task_no_chips_two_snapshots',
                 'prompt_sha256': hashlib.sha256(prompt).hexdigest()}
 
-    async def status(self, receipt_file, prompt_file=None):
+    async def status(self, receipt_file, prompt_file=None, *, model):
         return {'stop_verified': False, 'receipt_id': self._id(receipt_file), 'error_code': 'receipt_unavailable'}
 
-    async def stop(self, receipt_file):
+    async def stop(self, receipt_file, *, model):
         return {'stop_verified': False, 'receipt_id': self._id(receipt_file), 'error_code': 'stop_unverified'}
 
 

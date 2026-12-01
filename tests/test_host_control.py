@@ -1,5 +1,6 @@
 """Offline native-helper doubles validate orchestration, never real model execution."""
 import asyncio
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 
 from gemini_workspace_mcp.host_control import HostController
 from gemini_workspace_mcp.policy import Fault
-from gemini_workspace_mcp.store import Store
+from gemini_workspace_mcp.store import Store, canonical
 
 
 class FakePolicy:
@@ -22,6 +23,9 @@ class FakePolicy:
         self.max_queue = 8
         self.requests_per_minute = 100
         self.helper_timeout_seconds = 1
+        self.allowed_models = ('Hydrogen', 'Neon', 'Carbon')
+        self.default_model = 'Neon'
+        self.model = 'Neon'
 
     def validate_request(self, roots, mode, ttl_seconds, origin_id):
         if mode not in ('read_only', 'read_write') or not 1 <= ttl_seconds <= 3600:
@@ -37,6 +41,7 @@ class FakePolicy:
 class FakeHelper:
     def __init__(self):
         self.calls = []
+        self.models = []
         self.prepare_gate = None
         self.send_gate = None
         self.prepare_result = None
@@ -51,25 +56,29 @@ class FakeHelper:
                   'stop_verified': False, 'error_code': None}
         return {**result, **overrides}
 
-    async def prepare(self, prompt_file, receipt_file):
+    async def prepare(self, prompt_file, receipt_file, *, model):
         self.calls.append(('prepare', receipt_file))
+        self.models.append(model)
         if self.prepare_gate is not None:
             await self.prepare_gate.wait()
         return self.prepare_result or self.evidence(receipt_file, preparation_verified=True, submitted=False)
 
-    async def send(self, prompt_file, receipt_file):
+    async def send(self, prompt_file, receipt_file, *, model):
         self.calls.append(('send', receipt_file))
+        self.models.append(model)
         if self.send_gate is not None:
             await self.send_gate.wait()
         return self.send_result or self.evidence(receipt_file, submitted=True, running_verified=True)
 
-    async def status(self, receipt_file, prompt_file=None):
+    async def status(self, receipt_file, prompt_file=None, *, model):
         assert prompt_file is not None
         self.calls.append(('status', receipt_file))
+        self.models.append(model)
         return self.status_result or self.evidence(receipt_file)
 
-    async def stop(self, receipt_file):
+    async def stop(self, receipt_file, *, model):
         self.calls.append(('stop', receipt_file))
+        self.models.append(model)
         return self.stop_result or self.evidence(receipt_file)
 
 
@@ -395,3 +404,279 @@ async def test_contradictory_stop_evidence_never_releases_slot(host):
     result = await controller.reconcile(task)
     assert result['slot_held'] and result['state'] == 'recovery_required'
     assert result['error_code'] == 'invalid_helper_result'
+
+
+CONTRACT = 'Read the generated input and report.'
+
+
+def legacy(host, key='create-1', **overrides):
+    """Rewrite a queued task into its v0.8.1 form: original digest, no model/effort."""
+    controller, store, policy, _ = host
+    values = {'contract': CONTRACT, 'roots': {'work': str(policy.root)}, 'mode': 'read_write',
+              'ttl_seconds': 300, 'origin_id': 'host-origin'}
+    values.update(overrides)
+    job = create(host, key, **overrides)
+    inputs = [values['contract'], values['roots'], values['mode'],
+              values['ttl_seconds'], values['origin_id']]
+    digest = hashlib.sha256(canonical(inputs).encode()).hexdigest()
+    with store.connect() as db:
+        row = db.execute('SELECT config FROM host_jobs WHERE task_id=?', (job['task_id'],)).fetchone()
+        config = json.loads(row['config'])
+        config.pop('model', None)
+        config.pop('effort', None)
+        db.execute('UPDATE host_jobs SET config=?,request_digest=? WHERE task_id=?',
+                   (canonical(config), digest, job['task_id']))
+    return job['task_id']
+
+
+def retry(controller, policy, key='create-1', **overrides):
+    values = {'contract': CONTRACT, 'roots': {'work': str(policy.root)}, 'mode': 'read_write',
+              'ttl_seconds': 300, 'origin_id': 'host-origin'}
+    values.update(overrides)
+    return controller.create(**{'request_key': key, **values})
+
+
+def test_public_and_persisted_model_selection(host):
+    controller, store, policy, _ = host
+    job = create(host, model='Hydrogen')
+    assert job['model'] == 'Hydrogen' and job['effort'] is None
+    with store.connect() as db:
+        config = json.loads(db.execute('SELECT config FROM host_jobs WHERE task_id=?',
+                                       (job['task_id'],)).fetchone()['config'])
+    assert config['model'] == 'Hydrogen' and config['effort'] is None
+    assert create(host, 'default-1')['model'] == 'Neon'
+    policy.default_model = 'Carbon'
+    assert create(host, 'default-2')['model'] == 'Carbon'
+
+
+@pytest.mark.parametrize('model', ['Carbon', 'Gemini', 5, ['Hydrogen'], True])
+def test_disallowed_model_rejected_before_side_effects(host, model):
+    controller, store, policy, helper = host
+    policy.allowed_models = ('Hydrogen', 'Neon')
+    fault(lambda: create(host, model=model), 'invalid_input')
+    assert list(policy.private_dir.iterdir()) == []
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM host_jobs').fetchone()[0] == 0
+        assert db.execute('SELECT COUNT(*) FROM grants').fetchone()[0] == 0
+    assert helper.calls == []
+
+
+@pytest.mark.parametrize('effort,code', [('low', 'effort_unsupported'), ('  ', 'invalid_input'),
+                                         ('', 'invalid_input'), (5, 'invalid_input'), (['low'], 'invalid_input')])
+def test_effort_fails_closed_before_side_effects(host, effort, code):
+    controller, store, policy, helper = host
+    fault(lambda: create(host, effort=effort), code)
+    assert list(policy.private_dir.iterdir()) == []
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM host_jobs').fetchone()[0] == 0
+        assert db.execute('SELECT COUNT(*) FROM grants').fetchone()[0] == 0
+    assert helper.calls == []
+
+
+async def test_run_task_rejects_effort_before_any_native_call(host):
+    controller, _, policy, helper = host
+    with pytest.raises(Fault) as caught:
+        await controller.run_task('run-effort', CONTRACT, {'work': str(policy.root)},
+                                  'read_write', 300, 'origin', effort='high')
+    assert caught.value.code == 'effort_unsupported'
+    assert helper.calls == [] and list(policy.private_dir.iterdir()) == []
+
+
+def test_v2_digest_binds_resolved_model_and_effort(host):
+    controller, _, policy, _ = host
+    hydrogen = create(host, model='Hydrogen')
+    assert create(host, model='Hydrogen')['task_id'] == hydrogen['task_id']
+    implicit = create(host, 'implicit-1')
+    assert create(host, 'implicit-1', model='Neon')['task_id'] == implicit['task_id']
+    fault(lambda: create(host, model='Neon'), 'request_conflict')
+    fault(lambda: create(host, model='Carbon'), 'request_conflict')
+
+
+async def test_model_propagates_through_prepare_send_and_status(host):
+    controller, _, policy, helper = host
+    task = create(host, model='Hydrogen')['task_id']
+    running = await controller.submit(task, 'submit-1')
+    assert running['state'] == 'running' and running['model'] == 'Hydrogen' and running['effort'] is None
+    assert helper.models == ['Hydrogen', 'Hydrogen']
+    helper.status_result = {'stop_verified': True, 'receipt_id': running['receipt_id'],
+                            'conversation_id': running['conversation_id']}
+    stopped = await controller.reconcile(task)
+    assert stopped['state'] == 'stopped' and stopped['model'] == 'Hydrogen'
+    assert helper.calls[-1][0] == 'status' and helper.models[-1] == 'Hydrogen'
+
+
+async def test_stop_uses_task_model(host):
+    controller, _, policy, helper = host
+    task = create(host, model='Carbon')['task_id']
+    running = await controller.submit(task, 'submit-1')
+    helper.stop_result = {'stop_verified': True, 'receipt_id': running['receipt_id'],
+                          'conversation_id': running['conversation_id']}
+    cancelled = await controller.cancel(task)
+    assert cancelled['state'] == 'cancelled' and cancelled['model'] == 'Carbon'
+    assert helper.calls[-1][0] == 'stop' and helper.models[-1] == 'Carbon'
+
+
+async def test_public_endpoints_expose_model_and_effort(host):
+    controller, store, policy, _ = host
+    task = create(host, model='Carbon')['task_id']
+    running = await controller.submit(task, 'submit-1')
+    event = store.report(task, task, 'done', 'completed', '2026-12-01T00:00:00+00:00', 'result')
+    accepted = controller.accept(task, event['cursor'], {'verified': True})
+    for output in (running, accepted, controller.status(task), controller.result(task)):
+        assert output['model'] == 'Carbon' and output['effort'] is None
+
+
+async def test_run_task_reports_model_and_effort(host):
+    controller, _, policy, _ = host
+    result = await controller.run_task('run-model', CONTRACT, {'work': str(policy.root)},
+                                       'read_write', 300, 'origin', wait_seconds=0, model='Carbon')
+    assert result['state'] == 'running' and result['model'] == 'Carbon' and result['effort'] is None
+
+
+async def test_requeued_user_active_keeps_public_identity(host):
+    controller, store, policy, helper = host
+    task = create(host, model='Hydrogen')['task_id']
+    helper.prepare_result = {'preparation_verified': False, 'preparation_no_effect': True,
+                             'ui_mutation_possible': False, 'unsent_verified': True,
+                             'send_attempted': False, 'submitted': False, 'native_phase': 'prepare_new',
+                             'error_code': 'user_active'}
+    with store.connect() as db:
+        db.execute('UPDATE host_jobs SET dispatch_requested=1 WHERE task_id=?', (task,))
+    requeued = await controller._submit_locked(task, 'submit-1', from_dispatcher=True)
+    assert requeued['requeued_user_active'] is True and requeued['state'] == 'queued'
+    assert requeued['model'] == 'Hydrogen' and requeued['effort'] is None
+
+
+async def test_submit_revalidates_persisted_model_before_slot(host):
+    controller, store, policy, helper = host
+    task = create(host, model='Hydrogen')['task_id']
+    policy.allowed_models = ('Neon',)
+    policy.default_model = 'Neon'
+    with pytest.raises(Fault) as caught:
+        await controller.submit(task, 'submit-1')
+    assert caught.value.code == 'policy_denied'
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM host_slot').fetchone()[0] == 0
+        assert db.execute('SELECT state FROM host_jobs WHERE task_id=?', (task,)).fetchone()['state'] == 'queued'
+    assert helper.calls == []
+
+
+async def test_submit_locked_revalidates_persisted_model_before_slot(host):
+    controller, store, policy, helper = host
+    task = create(host, model='Carbon')['task_id']
+    policy.allowed_models = ('Neon',)
+    with pytest.raises(Fault) as caught:
+        await controller._submit_locked(task, 'submit-1')
+    assert caught.value.code == 'policy_denied'
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM host_slot').fetchone()[0] == 0
+        assert db.execute('SELECT state FROM host_jobs WHERE task_id=?', (task,)).fetchone()['state'] == 'queued'
+    assert helper.calls == []
+
+
+def test_legacy_row_retry_keeps_frozen_neon_identity(host):
+    controller, store, policy, helper = host
+    task = legacy(host)
+    policy.default_model = 'Hydrogen'
+    restored = HostController(store, policy, helper)
+    with store.connect() as db:
+        stored = json.loads(db.execute('SELECT config FROM host_jobs WHERE task_id=?', (task,)).fetchone()['config'])
+    assert stored['model'] == 'Neon' and 'effort' in stored and stored['effort'] is None
+    observed = restored.status(task)
+    assert observed['model'] == 'Neon' and observed['effort'] is None
+    assert retry(restored, policy, model='Neon')['task_id'] == task
+    for overrides in ({}, {'model': 'Hydrogen'}):
+        with pytest.raises(Fault) as caught:
+            retry(restored, policy, **overrides)
+        assert caught.value.code == 'request_conflict'
+    for effort_value, expected_code in (('low', 'effort_unsupported'), ('  ', 'invalid_input')):
+        with pytest.raises(Fault) as caught:
+            retry(restored, policy, model='Neon', effort=effort_value)
+        assert caught.value.code == expected_code
+    with store.connect() as db:
+        after = json.loads(db.execute('SELECT config FROM host_jobs WHERE task_id=?', (task,)).fetchone()['config'])
+    assert after == stored
+    assert restored.status(task)['model'] == 'Neon'
+
+
+async def test_legacy_row_runs_and_stops_as_neon_after_policy_change(host):
+    controller, store, policy, helper = host
+    task = legacy(host)
+    policy.default_model = 'Hydrogen'
+    restored = HostController(store, policy, helper)
+    running = await restored.submit(task, 'submit-1')
+    assert running['state'] == 'running' and running['model'] == 'Neon'
+    assert helper.models == ['Neon', 'Neon']
+    helper.stop_result = {'stop_verified': True, 'receipt_id': running['receipt_id'],
+                          'conversation_id': running['conversation_id']}
+    cancelled = await restored.cancel(task)
+    assert cancelled['state'] == 'cancelled' and cancelled['model'] == 'Neon'
+    assert helper.calls[-1][0] == 'stop' and helper.models[-1] == 'Neon'
+
+
+async def test_removed_legacy_model_blocks_submit_but_keeps_observation(host):
+    controller, store, policy, helper = host
+    task = legacy(host)
+    policy.allowed_models = ('Hydrogen',)
+    policy.default_model = 'Hydrogen'
+    restored = HostController(store, policy, helper)
+    observed = restored.status(task)
+    assert observed['state'] == 'queued' and observed['model'] == 'Neon' and observed['effort'] is None
+    with pytest.raises(Fault) as caught:
+        await restored.submit(task, 'submit-1')
+    assert caught.value.code == 'policy_denied'
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM host_slot').fetchone()[0] == 0
+    assert helper.calls == []
+    cancelled = await restored.cancel(task)
+    assert cancelled['state'] == 'cancelled' and cancelled['revoked']
+    assert cancelled['model'] == 'Neon' and cancelled['effort'] is None
+    assert helper.calls == []
+
+
+async def test_legacy_row_recovery_keeps_neon_when_removed(host):
+    controller, store, policy, helper = host
+    task = legacy(host)
+    with store.connect() as db:
+        db.execute("UPDATE host_jobs SET state='running',send_admitted=1,receipt_id=?,native_phase='send_admitted' "
+                   "WHERE task_id=?", ('legacy-receipt', task))
+        db.execute('INSERT INTO host_slot(task_id,acquired_at) VALUES(?,?)', (task, '2026-12-01T00:00:00+00:00'))
+        db.execute('UPDATE tasks SET revoked=0 WHERE task_id=?', (task,))
+    policy.allowed_models = ('Hydrogen',)
+    policy.default_model = 'Hydrogen'
+    restored = HostController(store, policy, helper)
+    state = restored.status(task)
+    assert state['state'] == 'recovery_required' and state['slot_held']
+    assert state['model'] == 'Neon' and state['effort'] is None
+    helper.status_result = {'stop_verified': True, 'receipt_id': 'legacy-receipt'}
+    stopped = await restored.reconcile(task)
+    assert stopped['state'] == 'stopped' and not stopped['slot_held']
+    assert stopped['model'] == 'Neon' and stopped['effort'] is None
+    assert helper.calls[-1][0] == 'status' and helper.models[-1] == 'Neon'
+
+
+async def test_public_exposes_allowed_and_available_models(host):
+    controller, store, policy, helper = host
+    policy.allowed_models = ('Hydrogen', 'Neon')
+    with pytest.raises(Fault) as caught:
+        create(host, model='Carbon')
+    assert caught.value.code == 'invalid_input'
+    assert 'Hydrogen, Neon' in str(caught.value)
+
+    created = create(host, model='Neon')
+    assert created['allowed_models'] == ['Hydrogen', 'Neon']
+    assert 'available_models' not in created
+
+    async def unavailable(prompt_file, receipt_file, *, model):
+        return {
+            'preparation_verified': False, 'error_code': 'model_unavailable',
+            'phase': 'prepare', 'native_phase': 'prepare',
+            'preparation_no_effect': False, 'ui_mutation_possible': True,
+            'unsent_verified': True, 'send_attempted': False, 'submitted': False,
+            'available_models': ['Hydrogen'],
+        }
+    helper.prepare = unavailable
+    failed = await controller.submit(created['task_id'], 'submit-1')
+    assert failed['error_code'] == 'model_unavailable'
+    assert failed['allowed_models'] == ['Hydrogen', 'Neon']
+    assert failed['available_models'] == ['Hydrogen']

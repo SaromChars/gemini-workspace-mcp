@@ -11,6 +11,9 @@ from .policy import Fault, identifier, text
 from .store import overlap, protected_paths
 
 
+ALLOWED_MODELS = ('Hydrogen', 'Neon', 'Carbon')
+
+
 def _error():
     raise Fault('invalid_policy', 'invalid or unsafe host policy')
 
@@ -79,6 +82,7 @@ class HostPolicy:
                 'native_approval_attestation', 'native_approval_attestation_sha256',
                 'max_concurrent_tasks', 'idle_guard_seconds', 'auto_activate_app',
                 'restore_previous_app', 'enable_background_dispatcher',
+                'allowed_models', 'default_model',
             }
             if not required <= data.keys() or data.keys() - required - optional or data['version'] != 1 or type(data['version']) is not int:
                 _error()
@@ -95,7 +99,23 @@ class HostPolicy:
             for bname, default_val in [('auto_activate_app', True), ('restore_previous_app', True), ('enable_background_dispatcher', True)]:
                 if type(data.get(bname, default_val)) is not bool:
                     _error()
-            if data['model'] != 'Neon':
+            if not isinstance(data['model'], str) or data['model'] not in ALLOWED_MODELS:
+                _error()
+            configured = data.get('allowed_models')
+            if configured is None:
+                allowed_models = [data['model']]
+            else:
+                if (not isinstance(configured, list) or not configured
+                        or any(not isinstance(name, str) or name not in ALLOWED_MODELS for name in configured)
+                        or len(set(configured)) != len(configured)):
+                    _error()
+                allowed_models = list(configured)
+            default_model = data.get('default_model')
+            if default_model is None:
+                if data['model'] not in allowed_models:
+                    _error()
+                default_model = data['model']
+            elif not isinstance(default_model, str) or default_model not in allowed_models:
                 _error()
             identifier(data.get('origin_host', 'codex'), 'origin_host')
             if type(data.get('allow_native_write_approval', False)) is not bool:
@@ -148,6 +168,8 @@ class HostPolicy:
                 if key not in ('allowed_roots', 'helper_path', 'private_dir'):
                     setattr(obj, key, data.get(key, 'codex'))
             obj.allowed_roots, obj.helper_path, obj.private_dir = roots, helper, private
+            obj.allowed_models, obj.default_model = tuple(allowed_models), default_model
+            obj.model = default_model
             obj.max_concurrent_tasks = max_concurrent
             obj.idle_guard_seconds = idle_guard_seconds
             obj.auto_activate_app = data.get('auto_activate_app', True)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .capabilities import CredentialFile, reject_secret
 from .approval_policy import validate_rules
+from .host_policy import ALLOWED_MODELS
 from .native_approval import NativeApprovalMixin
 from .installation_tool import load_installation_tool
 from .unsent_recovery import UnsentRecoveryMixin
@@ -66,6 +67,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
             if 'dispatch_requested' not in columns:
                 db.execute('ALTER TABLE host_jobs ADD COLUMN dispatch_requested INTEGER NOT NULL DEFAULT 0')
             self.migrate_unsent(db)
+            self._freeze_legacy_identity(db)
             db.commit()  # Persist schema/legacy phase before opening recovery transaction.
             if recover_on_start:
                 db.execute('BEGIN IMMEDIATE')
@@ -112,6 +114,24 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
             raise Fault('unknown_host_task', 'host task does not exist')
         return row
 
+    @staticmethod
+    def _freeze_legacy_identity(db):
+        """Pre-upgrade rows keep their historical 'Neon'/no-effort identity atomically."""
+        for row in db.execute('SELECT task_id,config FROM host_jobs').fetchall():
+            config = json.loads(row['config'])
+            if 'model' in config and 'effort' in config:
+                continue
+            config.setdefault('model', 'Neon')
+            config.setdefault('effort', None)
+            db.execute('UPDATE host_jobs SET config=? WHERE task_id=?', (canonical(config), row['task_id']))
+
+    def _task_model(self, config):
+        model = config.get('model', 'Neon')
+        if model not in self.policy.allowed_models:
+            allowed = ', '.join(self.policy.allowed_models)
+            raise Fault('policy_denied', f'task model is not allowed by host policy (allowed_models: {allowed})')
+        return model
+
     def _rate(self, db, action):
         clock = time.time()
         db.execute('DELETE FROM host_requests WHERE accepted_at<=?', (clock - 60,))
@@ -150,7 +170,17 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                      'latest_cursor': latest['cursor'] if latest else 0,
                      'latest_kind': json.loads(latest['payload'])['kind'] if latest else None,
                      'delivery_status': 'host_received' if latest and latest['received'] else 'pending_pickup' if latest else 'no_report'}
-        return {**config, 'task_id': row['task_id'], 'state': row['state'], 'reporting': reporting,
+        extra_model_info = {'allowed_models': list(self.policy.allowed_models)}
+        if row['prepare_evidence']:
+            try:
+                prep = json.loads(row['prepare_evidence'])
+                if isinstance(prep, dict) and isinstance(prep.get('available_models'), list):
+                    extra_model_info['available_models'] = prep['available_models']
+            except (TypeError, ValueError):
+                pass
+        return {**config, 'model': config.get('model', 'Neon'), 'effort': config.get('effort'),
+                **extra_model_info,
+                'task_id': row['task_id'], 'state': row['state'], 'reporting': reporting,
                 'queue_position': position, 'slot_held': slot is not None,
                 'revoked': bool(task and task['revoked']),
                 'expired': timestamp(config['expires_at']) <= timestamp(now()),
@@ -167,8 +197,9 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
         with self.store.connect() as db:
             return self._public(db, self._row(db, task_id))
 
-    def create(self, request_key, contract, roots, mode, ttl_seconds, origin_id, native_write_rules=[]):
-        reject_secret([request_key, contract, roots, mode, ttl_seconds, origin_id])
+    def create(self, request_key, contract, roots, mode, ttl_seconds, origin_id, native_write_rules=[],
+               model=None, effort=None):
+        reject_secret([request_key, contract, roots, mode, ttl_seconds, origin_id, model, effort])
         identifier(request_key, 'request_key')
         text(contract, 'contract', 128 * 1024)
         try:
@@ -177,11 +208,20 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
             raise Fault('invalid_input', 'contract must be valid UTF-8') from exc
         if not contract.strip() or len(encoded) > 128 * 1024:
             raise Fault('invalid_input', 'contract must contain 1..128 KiB of UTF-8 text')
+        # Thinking effort is stricter than model: never silently ignored or downgraded.
+        if effort is not None:
+            if not isinstance(effort, str) or not effort.strip():
+                raise Fault('invalid_input', 'effort must be a non-empty string')
+            raise Fault('effort_unsupported', 'thinking effort selection is not supported by the native app')
+        selected_model = self.policy.default_model if model is None else model
+        if not isinstance(selected_model, str) or selected_model not in self.policy.allowed_models:
+            allowed = ', '.join(self.policy.allowed_models)
+            raise Fault('invalid_input', f'model is not allowed by host policy (allowed_models: {allowed})')
         rules = validate_rules(self.policy, roots, mode, native_write_rules)
         installation = load_installation_tool(self.store) if rules else None
         if rules and installation is None:
             raise Fault('approval_alias_required', 'native approval tasks require a randomized installation tool')
-        digest_inputs = [contract, roots, mode, ttl_seconds, origin_id]
+        digest_inputs = ['v2', contract, roots, mode, ttl_seconds, origin_id, selected_model, effort]
         if rules:
             digest_inputs.extend([rules, installation['canonical_tool'], installation['sha256']])
         digest = hashlib.sha256(canonical(digest_inputs).encode()).hexdigest()
@@ -191,9 +231,18 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
             db.execute('BEGIN IMMEDIATE')
             existing = db.execute('SELECT * FROM host_jobs WHERE create_key=?', (request_key,)).fetchone()
             if existing:
-                if existing['request_digest'] != digest:
-                    raise Fault('request_conflict', 'request_key already belongs to different task inputs')
-                return self._public(db, existing)
+                if existing['request_digest'] == digest:
+                    return self._public(db, existing)
+                # v0.8.1 rows carry the original five-tuple digest and are frozen
+                # to their historical identity: model 'Neon' with no effort.
+                legacy_inputs = [contract, roots, mode, ttl_seconds, origin_id]
+                if rules:
+                    legacy_inputs.extend([rules, installation['canonical_tool'], installation['sha256']])
+                legacy_digest = hashlib.sha256(canonical(legacy_inputs).encode()).hexdigest()
+                if (existing['request_digest'] == legacy_digest
+                        and selected_model == 'Neon' and effort is None):
+                    return self._public(db, existing)
+                raise Fault('request_conflict', 'request_key already belongs to different task inputs')
             normalized = self.policy.validate_request(roots, mode, ttl_seconds, origin_id)
             integer(ttl_seconds, 'ttl_seconds', 1, 86400)
             pending = db.execute("SELECT COUNT(*) FROM host_jobs WHERE state IN ('creating','queued')").fetchone()[0]
@@ -206,6 +255,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                 ('capability', 'capability.json'), ('contract', 'contract.txt'), ('prompt', 'prompt.txt'),
                 ('native_receipt', 'native-receipt.json'))}
             config = {'roots': normalized, 'mode': mode, 'native_write_rules': rules,
+                      'model': selected_model, 'effort': effort,
                       'expires_at': (timestamp(now()) + timedelta(seconds=ttl_seconds)).isoformat(),
                       'origin': {'host': self.policy.origin_host, 'id': origin_id},
                       'contract_sha256': hashlib.sha256(encoded).hexdigest()}
@@ -265,6 +315,11 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                         'state', 'task_id', 'prompt_sha256', 'version', 'observation_basis'):
                 if result[key] is not None:
                     text(result[key], key, 512)
+            if 'available_models' in value and value['available_models'] is not None:
+                avail = value['available_models']
+                if not isinstance(avail, list) or any(not isinstance(m, str) or m not in ALLOWED_MODELS for m in avail):
+                    raise ValueError
+                result['available_models'] = list(dict.fromkeys(avail))
         except (Fault, ValueError):
             return {'submitted': None, 'error_code': 'invalid_helper_result'}
         return result
@@ -317,6 +372,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     return self._public(db, row)
                 if row['state'] != 'queued':
                     raise Fault('invalid_state', 'only a queued task can be submitted')
+                self._task_model(json.loads(row['config']))
                 self.store.task(task_id)
                 self.policy.validate_request(json.loads(row['config'])['roots'], json.loads(row['config'])['mode'],
                                              1, json.loads(row['config'])['origin']['id'])
@@ -338,6 +394,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                 return self._public(db, row)
             if row['state'] != 'queued':
                 raise Fault('invalid_state', 'only a queued task can be submitted')
+            self._task_model(json.loads(row['config']))
             active_slots = db.execute('SELECT COUNT(*) FROM host_slot').fetchone()[0]
             limit = self.max_concurrent_tasks
             if active_slots >= limit:
@@ -363,6 +420,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     if from_dispatcher:
                         return self._public(db, row)
                     raise Fault('invalid_state', 'only a queued task can be submitted')
+                task_model = self._task_model(json.loads(row['config']))
                 self.store.task(task_id)
                 self.policy.validate_request(json.loads(row['config'])['roots'], json.loads(row['config'])['mode'],
                                              1, json.loads(row['config'])['origin']['id'])
@@ -386,7 +444,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                            (request_key, self.owner, now(), task_id))
                 paths = json.loads(row['paths'])
             try:
-                prepared = await self._call('prepare', paths['prompt'], paths['native_receipt'])
+                prepared = await self._call('prepare', paths['prompt'], paths['native_receipt'], model=task_model)
             except asyncio.CancelledError:
                 self._abandoned(task_id, 'prepare')
                 raise
@@ -422,7 +480,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     db.execute("UPDATE host_jobs SET state='prepared',native_phase='prepared',prepare_evidence=?,receipt_id=?,conversation_id=?,operation=NULL,updated_at=? WHERE task_id=?",
                                (canonical(prepared), prepared['receipt_id'], prepared.get('conversation_id'), now(), task_id))
             if requeued:
-                return {'state': 'queued', 'dispatch_queued': True, 'requeued_user_active': True}
+                return {**self.status(task_id), 'requeued_user_active': True}
             # Recheck expiry/revocation after preparation and immediately before sender admission.
             self._expire()
             with self.store.connect() as db:
@@ -442,7 +500,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     return self._public(db, self._row(db, task_id))
                 db.execute("UPDATE host_jobs SET state='sending',native_phase='send_admitted',send_admitted=1,dispatch_requested=0,operation='send',updated_at=? WHERE task_id=?", (now(), task_id))
             try:
-                sent = await self._call('send', paths['prompt'], paths['native_receipt'])
+                sent = await self._call('send', paths['prompt'], paths['native_receipt'], model=task_model)
             except asyncio.CancelledError:
                 self._abandoned(task_id, 'send')
                 raise
@@ -590,6 +648,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     return self._public(db, row)
                 db.execute('UPDATE host_jobs SET operation=?,owner=?,updated_at=? WHERE task_id=?', (action, self.owner, now(), task_id))
                 paths = json.loads(row['paths'])
+                task_model = json.loads(row['config']).get('model', 'Neon')
             try:
                 import inspect
                 extra = {}
@@ -597,7 +656,7 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                     extra['prompt_file'] = paths['prompt']
                 elif action == 'stop' and 'prompt_file' in inspect.signature(getattr(self.helper, 'stop')).parameters:
                     extra['prompt_file'] = paths['prompt']
-                evidence = await self._call(action, paths['native_receipt'], **extra)
+                evidence = await self._call(action, paths['native_receipt'], model=task_model, **extra)
             except asyncio.CancelledError:
                 self._abandoned(task_id, action)
                 raise
@@ -724,13 +783,14 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
         return {'task_id': task_id, 'applied': applied, 'count': len(applied)}
 
     async def run_task(self, request_key, contract, roots, mode, ttl_seconds, origin_id,
-                       native_write_rules=(), wait_seconds=30, auto_accept=False):
+                       native_write_rules=(), wait_seconds=30, auto_accept=False, model=None, effort=None):
         """Deterministic composite entry: create -> submit -> wait/advance -> optional apply + auto-accept."""
         import math
         if (isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float))
                 or not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 30):
             raise Fault('invalid_input', 'wait_seconds must be between 0 and 30')
-        created = self.create(request_key, contract, roots, mode, ttl_seconds, origin_id, list(native_write_rules))
+        created = self.create(request_key, contract, roots, mode, ttl_seconds, origin_id, list(native_write_rules),
+                              model=model, effort=effort)
         task_id = created['task_id']
         submitted = await self.submit(task_id, f'{request_key}:submit')
         if submitted['state'] not in ('running',):

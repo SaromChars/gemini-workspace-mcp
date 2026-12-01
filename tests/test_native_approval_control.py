@@ -86,13 +86,14 @@ class ApprovalFakeNative(ProtocolFakeNative):
         self.approve_error = None
         self.snapshots = []
         self.authorizations = []
+        self.models = []
         self.no_pending = False
 
-    async def prepare(self, prompt_file, receipt_file):
-        evidence = await super().prepare(prompt_file, receipt_file)
+    async def prepare(self, prompt_file, receipt_file, *, model):
+        evidence = await super().prepare(prompt_file, receipt_file, model=model)
         prompt_bytes = Path(prompt_file).read_bytes()
         record = {'ok': True, 'state': 'prepared', 'submitted': False, 'mode': 'Task',
-                  'model': 'Neon', 'pid': 123, 'version': '1.150.3.1601',
+                  'model': model, 'pid': 123, 'version': '1.150.3.1601',
                   'conversation_context': 'fresh_task_no_chips_observed',
                   'receipt_id': self._id(receipt_file),
                   'prompt_sha256': hashlib.sha256(prompt_bytes).hexdigest(),
@@ -101,8 +102,9 @@ class ApprovalFakeNative(ProtocolFakeNative):
         Path(receipt_file).chmod(0o600)
         return evidence
 
-    async def inspect_approval(self, receipt_file, prompt_file, output_file):
+    async def inspect_approval(self, receipt_file, prompt_file, output_file, *, model):
         self.inspect_calls += 1
+        self.models.append(('inspect_approval', model))
         if self.inspect_gate is not None:
             await self.inspect_gate.wait()
         if self.identity is None:
@@ -144,8 +146,9 @@ class ApprovalFakeNative(ProtocolFakeNative):
         return {**metadata, 'state': 'pending', 'card_sha256': card_sha,
                 'snapshot_sha256': hashlib.sha256(encoded).hexdigest()}
 
-    async def approve(self, receipt_file, prompt_file, approval_file):
+    async def approve(self, receipt_file, prompt_file, approval_file, *, model):
         self.approve_calls += 1
+        self.models.append(('approve', model))
         path = Path(approval_file)
         self.authorizations.append(path)
         authorization = json.loads(path.read_text())
@@ -183,9 +186,11 @@ class Harness:
         self.task_id = None
         self.token = None
 
-    async def start(self, *, rules=None, mode='read_write', include_rules=True):
+    async def start(self, *, rules=None, mode='read_write', include_rules=True, model=None):
         parameters = {'request_key': 'create-one', 'contract': 'Create the explicitly permitted artifacts and report.',
                       'roots': {'work': str(self.policy.root)}, 'mode': mode, 'ttl_seconds': 300, 'origin_id': 'approval-origin'}
+        if model is not None:
+            parameters['model'] = model
         if include_rules:
             parameters['native_write_rules'] = [create_rule()] if rules is None else rules
         job = self.controller.create(**parameters)
@@ -501,3 +506,43 @@ async def test_old_generic_or_unbound_installation_identity_is_never_approved(ha
     result = harness.public(await harness.controller.advance(harness.task_id, timeout_seconds=0.1))
     assert result['status'] == 'blocked' and result['attempt_count'] == 0
     assert harness.helper.approve_calls == 0
+
+
+@pytest.mark.parametrize('model', ['Hydrogen', 'Carbon'])
+async def test_non_default_model_flows_through_approval(harness, model):
+    await harness.start(model=model)
+    approval = harness.public(await harness.controller.advance(harness.task_id, timeout_seconds=0.1))
+    assert approval['status'] == 'approved' and approval['attempt_count'] == 1
+    assert harness.helper.models == [('inspect_approval', model), ('approve', model)]
+    public = harness.controller.status(harness.task_id)
+    assert public['model'] == model and public['effort'] is None
+
+
+async def test_legacy_rule_row_retry_keeps_frozen_neon_identity(harness):
+    from gemini_workspace_mcp.approval_policy import validate_rules
+    from gemini_workspace_mcp.installation_tool import load_installation_tool
+    from gemini_workspace_mcp.store import canonical
+    roots, mode, ttl, origin = {'work': str(harness.policy.root)}, 'read_write', 300, 'approval-origin'
+    contract = 'Create the explicitly permitted artifacts and report.'
+    rules = validate_rules(harness.policy, roots, mode, [create_rule()])
+    installation = load_installation_tool(harness.store)
+    parameters = {'request_key': 'create-one', 'contract': contract, 'roots': roots, 'mode': mode,
+                  'ttl_seconds': ttl, 'origin_id': origin, 'native_write_rules': [create_rule()]}
+    job = harness.controller.create(**parameters)
+    legacy_digest = hashlib.sha256(canonical(
+        [contract, roots, mode, ttl, origin, rules, installation['canonical_tool'], installation['sha256']]
+    ).encode()).hexdigest()
+    with harness.store.connect() as db:
+        row = db.execute('SELECT config FROM host_jobs WHERE task_id=?', (job['task_id'],)).fetchone()
+        config = json.loads(row['config'])
+        config.pop('model')
+        config.pop('effort')
+        db.execute('UPDATE host_jobs SET config=?,request_digest=? WHERE task_id=?',
+                   (canonical(config), legacy_digest, job['task_id']))
+    restored = HostController(Store(harness.store.directory), harness.policy, harness.helper)
+    retried = restored.create(**parameters, model='Neon')
+    assert retried['task_id'] == job['task_id']
+    assert retried['model'] == 'Neon' and retried['effort'] is None
+    with pytest.raises(Fault) as caught:
+        restored.create(**parameters, model='Hydrogen')
+    assert caught.value.code == 'request_conflict'

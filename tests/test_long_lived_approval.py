@@ -94,10 +94,10 @@ def test_advance_loops_from_no_card_to_approval_within_single_call(harness):
         original_inspect = harness.helper.inspect_approval
         calls = {'n': 0}
 
-        async def delayed_card(receipt_file, prompt_file, output_file):
+        async def delayed_card(receipt_file, prompt_file, output_file, *, model):
             calls['n'] += 1
             harness.helper.no_pending = (calls['n'] == 1)
-            return await original_inspect(receipt_file, prompt_file, output_file)
+            return await original_inspect(receipt_file, prompt_file, output_file, model=model)
 
         harness.helper.inspect_approval = delayed_card
         result = await harness.controller.advance(harness.task_id, after=0, timeout_seconds=5)
