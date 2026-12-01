@@ -116,6 +116,8 @@ shasum -a 256 "$HOST_PRIVATE/bin/gemini-task"
 ```
 
 > Replace `$HOME` in JSON files with your actual absolute home directory path (JSON does not expand environment variables).
+>
+> Optional model policy fields: set `"allowed_models"` (e.g. `["Hydrogen", "Neon", "Carbon"]`, defaults to `[model]`) and `"default_model"` (must appear in `allowed_models`, defaults to `model`) alongside `"model"`.
 
 `$BASE/control/daemon.json` (`0600`):
 
@@ -176,7 +178,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 
 | Tool | Purpose |
 | --- | --- |
-| `host_task_create` | Register a bounded task, roots (`read_only` / `read_write`), TTL, and private prompt/capability artifacts. |
+| `host_task_create` | Register a bounded task, roots (`read_only` / `read_write`), TTL, optional per-task `model` selection (`effort` currently accepts only `null` or omission; `low`/`medium`/`high` fail closed with `effort_unsupported`), and private prompt/capability artifacts. |
 | `host_task_submit` | Dispatch the task to Gemini Mac App immediately or enqueue via `async_dispatch=True`. |
 | `host_task_advance` | Poll events and handle bounded native approval cards when `native_write_rules` are configured. |
 | `host_task_status` | Return current task state, slot/queue status, `reporting` summary, and `mcp_metrics`. |
@@ -187,7 +189,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 | `host_task_accept` | Persist host acknowledgment receipt for an event cursor and optionally revoke the task (`revoke=True`). |
 | `host_task_cancel` | Request cancellation, revoke capability, and clean up active slot state. |
 | `host_task_reconcile` | Reconcile native app state when submission/stop status is uncertain. |
-| `host_task_run` | Composite deterministic helper: create → submit → wait/advance → optional apply & accept. |
+| `host_task_run` | Composite deterministic helper: create (optional `model`; `effort` must be omitted/`null`) → submit → wait/advance → optional apply & accept. |
 
 ### Worker Workspace Tools (`serve`)
 
@@ -224,6 +226,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q
 
 ### Documentation
 
+- [Changelog](CHANGELOG.md)
 - [Native Swift Helper Reference](tools/gemini-app/README.md)
 
 ---

@@ -1323,14 +1323,13 @@ func run() throws -> [String: Any] {
         let ambiguous = try press(selector)
         let menuDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + 3.0)
         var menuNodes: [Node] = []
-        while menuNodes.isEmpty {
+        while true {
             do {
                 ns = try nodes()
                 menuNodes = ns.filter { $0.role == "AXButton" && modelMenuName($0.label) != nil }
-                if menuNodes.isEmpty {
-                    if ProcessInfo.processInfo.systemUptime >= menuDeadline { break }
-                    try delay()
-                }
+                if menuNodes.contains(where: { modelMenuName($0.label) == wanted && $0.enabled }) { break }
+                if ProcessInfo.processInfo.systemUptime >= menuDeadline { break }
+                try delay()
             } catch { if ambiguous { try fail("action_ambiguous", "Model menu press result could not be verified; do not retry blindly") }; throw error }
         }
         var seenAvailable = Set<String>()

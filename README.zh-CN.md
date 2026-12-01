@@ -116,6 +116,8 @@ shasum -a 256 "$HOST_PRIVATE/bin/gemini-task"
 ```
 
 > 写入 JSON 配置文件时，请将 `$HOME` 替换为实际绝对路径（JSON 不展开环境变量）。
+>
+> 可选模型策略字段：可在 `"model"` 之外按需配置 `"allowed_models"`（如 `["Hydrogen", "Neon", "Carbon"]`，省略时默认为 `[model]`）和 `"default_model"`（须包含在 `allowed_models` 中，省略时默认为 `model`）。
 
 `$BASE/control/daemon.json`（权限 `0600`）：
 
@@ -176,7 +178,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 
 | 工具 | 说明 |
 | --- | --- |
-| `host_task_create` | 创建有界任务，绑定根目录（`read_only` / `read_write`）、TTL 及私有 prompt/capability 文件。 |
+| `host_task_create` | 创建有界任务，绑定根目录（`read_only` / `read_write`）、TTL、可选逐任务 `model`（`effort` 目前仅可省略或传 `null`，传入 `low`/`medium`/`high` 等将 fail-closed 返回 `effort_unsupported`）与私有 prompt/capability 文件。 |
 | `host_task_submit` | 立即提交任务至 Gemini Mac App，或通过 `async_dispatch=True` 异步入队。 |
 | `host_task_advance` | 轮询事件并按 `native_write_rules` 自动推进原生写卡确认。 |
 | `host_task_status` | 查询任务状态、队列/槽位占用、`reporting` 摘要与 `mcp_metrics`。 |
@@ -187,7 +189,7 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.gemini-work
 | `host_task_accept` | 写入事件接收回执并可选撤销任务授权与释放槽位（`revoke=True`）。 |
 | `host_task_cancel` | 请求取消任务、撤销凭据并清理槽位状态。 |
 | `host_task_reconcile` | 在提交或停止状态不确定时核对原生客户端实际状态。 |
-| `host_task_run` | 一站式确定性入口：create → submit → wait/advance → 可选 apply 与 accept。 |
+| `host_task_run` | 一站式确定性入口：create（支持可选 `model`；`effort` 仅可省略或传 `null`）→ submit → wait/advance → 可选 apply 与 accept。 |
 
 ### Worker 工作面工具（`serve`）
 
@@ -224,6 +226,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q
 
 ### 详细文档
 
+- [更新日志（CHANGELOG）](CHANGELOG.md)
 - [Native Swift Helper 说明](tools/gemini-app/README.md)
 
 ---
