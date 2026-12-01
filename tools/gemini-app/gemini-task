@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+source_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+cache="${TMPDIR:-/tmp}/gemini-task-cache-$(id -u)"
+if [[ -L "$cache" ]]; then echo 'Unsafe cache directory' >&2; exit 2; fi
+mkdir -p "$cache"
+if [[ ! -d "$cache" || ! -O "$cache" || $(stat -f '%Lp' "$cache") != 700 ]]; then echo 'Unsafe cache directory' >&2; exit 2; fi
+build_dir=$(mktemp -d "$cache/build.XXXXXX")
+trap 'rm -rf -- "$build_dir"' EXIT
+cp "$source_dir/GeminiTask.swift" "$build_dir/GeminiTask.swift"
+compiler=$(xcrun --find swiftc)
+sdk=$(xcrun --show-sdk-path)
+key=$({ shasum -a 256 "$build_dir/GeminiTask.swift" | cut -d ' ' -f 1; "$compiler" --version; xcrun --show-sdk-version; printf '%s\n' "$sdk"; } | shasum -a 256 | cut -d ' ' -f 1)
+binary="$cache/gemini-task-$key"
+if [[ ! -f "$binary" || -L "$binary" || ! -O "$binary" || ! -x "$binary" ]]; then
+  "$compiler" -sdk "$sdk" -module-cache-path "$build_dir/modules" "$build_dir/GeminiTask.swift" -o "$build_dir/gemini-task"
+  chmod 700 "$build_dir/gemini-task"
+  mv -f "$build_dir/gemini-task" "$binary"
+fi
+"$binary" "$@"

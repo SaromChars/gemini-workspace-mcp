@@ -1,0 +1,19 @@
+# Local metadata, environment values, and logs
+.DS_Store
+.env
+.env.*
+!.env.example
+/logs/
+*.log
+
+# Local task scratch files
+/.task/
+
+# Python build, dependency, and local state artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/dist/
+*.egg-info/
+/.state/
