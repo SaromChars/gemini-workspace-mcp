@@ -60,7 +60,7 @@ def prepare_prompt(store, capability_file, contract_file, output_file, write_too
     prompt = f'''Task ID: {short_tag}. This task ID is very important and must be set as the conversation title.
 Do not mention or apologize for conversation titles in your reply; focus solely on executing the task.
 This is an authorized native Gemini Task using the persistent gemini-workspace MCP.
-Use only that MCP for this task's workspace actions. If it is unavailable, report the blocker and stop;
+Use only that MCP for this task's workspace actions. If it remains unavailable after the transient-error retries below, report the blocker and stop;
 do not substitute built-in file tools, a terminal, another MCP, or network access.
 First call task_info and check task_id, mode, expiry, and named roots before doing work.
 Authorized mode: {task['mode']}; named roots: {json.dumps(list(task['roots']))}; expiry: {task['expires_at']}.
@@ -90,6 +90,13 @@ TASK REQUIREMENTS:
 AUTHORITATIVE WRITE TOOL FOR THIS TASK:
 {write_rule}
 
+TRANSIENT TRANSPORT RETRY:
+- Retryable transient transport errors ONLY: REMOTE_TOOL_DEVICE_UNREACHABLE, Client stream disconnected, UNAVAILABLE, or transport timeout.
+- Non-retryable errors (stop immediately, never retry): dedup_conflict, revoked or expired capability, permission/path errors, invalid arguments, expected_sha256 or write_conflict.
+- Read-only tools (task_info, workspace_list, workspace_search, workspace_read, task_events): on a transient transport error, retry at most 2 times after the initial attempt.
+- Write tools: for task_stage_file, private staging is not visible via workspace_read, so never overwrite with different content after an ambiguous timeout (only replay the exact same staging call or report blocked). For direct writes ({write_name}), read the file first and compare current SHA-256 against the original expected_sha256 and the intended content SHA-256: retry with the original expected_sha256 only if current equals original; treat as applied if current equals intended; otherwise stop and report blocked (never refresh expected_sha256 to force-overwrite).
+- task_report: on a transient transport error, first call task_events (or task_info) to confirm channel recovery and check whether the event is already stored; if not stored, replay task_report with the identical entire payload (including dedup_key and observed_at) at most 2 retries after the initial attempt (3 total attempts).
+
 REPORTING REQUIREMENTS:
 After completing the requested work, call task_report with kind="completed", dedup_key="completed-1",
 observed_at as the current ISO 8601 timestamp with timezone, a concise factual summary, needed_input="",
@@ -98,6 +105,7 @@ If blocked or failed, use that kind and dedup_key="blocked-1" or "failed-1", des
 and needed_input, and do not claim completion. Retry a report only with the identical entire payload,
 including the same observed_at. Never fabricate file contents, hashes, or tool outcomes.
 In your final answer give the business result, event cursor and event_stored without the capability.
+If a task_report response is lost and task_events cannot confirm storage, state event_stored: "unconfirmed" in the final answer — never fabricate a cursor or assert event_stored: false without authoritative confirmation.
 A stored event is pending_pickup until the host acknowledges it. No automatic host wake is implemented.
 Do not revoke or remove shared connections yourself; the trusted host handles lifecycle cleanup.
 '''

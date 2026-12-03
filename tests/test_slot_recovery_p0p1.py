@@ -187,3 +187,39 @@ def test_reconcile_wait_seconds_exits_early_on_hard_error(tmp_path):
         assert result['slot_held'] is True
 
     asyncio.run(run())
+
+
+def test_reconcile_wait_seconds_retries_transient_helper_timeout_with_jitter(tmp_path, monkeypatch):
+    async def run():
+        h = Harness(tmp_path)
+        h.helper.prepare_result = None
+        task_id = h.create('create-timeout')
+        await h.controller.submit(task_id, 'submit-timeout')
+
+        sleeps = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+
+        monkeypatch.setattr(asyncio, 'sleep', fake_sleep)
+
+        calls = {'n': 0}
+
+        async def timeout_then_stopped(receipt_file, prompt_file=None, *, model):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                return {'state': 'unknown', 'stop_verified': False, 'running_verified': False,
+                        'error_code': 'helper_timeout'}
+            return {**h.helper.evidence(receipt_file), 'state': 'stopped',
+                    'stop_verified': True, 'running_verified': False}
+
+        h.helper.status = timeout_then_stopped
+        result = h.public(await h.controller.reconcile(task_id, wait_seconds=2))
+        assert calls['n'] == 2
+        assert len(sleeps) == 1
+        assert 0.25 <= sleeps[0] <= 0.5
+        assert result['state'] == 'stopped'
+        assert result['slot_held'] is False
+        assert result['cleanup_pending'] is False
+
+    asyncio.run(run())

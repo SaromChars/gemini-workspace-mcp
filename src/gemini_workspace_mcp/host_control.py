@@ -693,11 +693,12 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
         return await self._observe(task_id, 'stop')
 
     async def reconcile(self, task_id, wait_seconds=0):
-        import math
+        import math, random
         if (isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float))
                 or not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 20):
             raise Fault('invalid_input', 'wait_seconds must be between 0 and 20')
         deadline = time.monotonic() + float(wait_seconds)
+        attempt = 0
         while True:
             self._expire()
             row = self.status(task_id)
@@ -709,12 +710,15 @@ class HostController(NativeApprovalMixin, UnsentRecoveryMixin):
                 return result
             if result.get('operation_in_progress'):
                 return result
-            if result.get('error_code') not in (None, 'observation_unverified', 'stop_unverified'):
+            if result.get('error_code') not in (None, 'observation_unverified', 'stop_unverified', 'helper_timeout', 'helper_error'):
                 return result
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return result
-            await asyncio.sleep(min(1.5, remaining))
+            upper = min(4.0, 0.5 * (2 ** attempt))
+            delay = min(remaining, random.uniform(min(0.25, upper), upper))
+            attempt += 1
+            await asyncio.sleep(delay)
 
     def apply(self, task_id):
         """Commit staged files for an active read_write task with preflight, rule, CAS, and idempotent retry."""

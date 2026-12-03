@@ -82,3 +82,20 @@ def test_prompt_cli_metadata_is_safe_and_error_does_not_print_secret(prepared):
     failed = subprocess.run(command, capture_output=True, text=True, timeout=10)
     no_secret(failed.stdout + failed.stderr, grants.tokens.values())
     assert failed.returncode != 0 and failed.stdout == ''
+
+
+def test_prompt_includes_transient_retry_and_unconfirmed_reporting_contract(prepared):
+    grants, contract, output = prepared
+    result = prepare_prompt(grants.store, grants.files['grant-a'], contract, output)
+    no_secret(result, grants.tokens.values())
+    content = output.read_text()
+    for clause in (
+        'If it remains unavailable after the transient-error retries below',
+        'TRANSIENT TRANSPORT RETRY:',
+        'REMOTE_TOOL_DEVICE_UNREACHABLE',
+        'dedup_conflict',
+        'task_stage_file',
+        'task_events',
+        'event_stored: "unconfirmed"',
+    ):
+        assert clause in content

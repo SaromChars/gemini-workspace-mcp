@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Legacy task rows in SQLite retain their historical `'Neon'` / `effort: null` identity and v0.8.1 request-digest idempotency compatibility (`_freeze_legacy_identity`).
 - `GeminiTask.swift` now fails fast with `model_unavailable` (and closes the model menu) when the requested model is missing or disabled, instead of polling until timeout.
 
+### Fixed
+- `prompts.py`: added bounded transient transport retry rules (distinguishing retryable stream/timeout errors from non-retryable conflicts/auth errors, verifying `task_events` before idempotent `task_report` replay, and reporting `event_stored: "unconfirmed"` when storage cannot be authoritatively confirmed).
+- `host_control.py`: updated `HostController.reconcile(wait_seconds=...)` to use jittered exponential backoff and continue polling within budget across transient `helper_timeout` and `helper_error` responses.
+
 ## [0.8.1] - 2026-12-02
 
 ### Added
